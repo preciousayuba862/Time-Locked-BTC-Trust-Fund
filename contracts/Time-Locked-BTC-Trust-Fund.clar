@@ -6,6 +6,10 @@
 (define-constant ERR-TRUST-ALREADY-EXISTS (err u105))
 (define-constant ERR-INVALID-AMOUNT (err u106))
 (define-constant ERR-WITHDRAWAL-FAILED (err u107))
+(define-constant ERR-INHERITANCE-EXISTS (err u202))
+(define-constant ERR-INACTIVITY-PERIOD-NOT-MET (err u203))
+(define-constant ERR-INVALID-INACTIVITY-PERIOD (err u204))
+(define-constant ERR-INHERITANCE-ALREADY-CLAIMED (err u205))
 
 (define-data-var trust-counter uint u0)
 
@@ -172,4 +176,105 @@
 
 (define-read-only (calculate-unlock-time (blocks-from-now uint))
   (+ (get-current-time) blocks-from-now)
+)
+
+
+(define-map trust-inheritance
+  { trust-id: uint }
+  {
+    secondary-beneficiary: principal,
+    inactivity-period: uint,
+    last-interaction: uint,
+    inheritance-claimed: bool
+  }
+)
+
+(define-map inheritance-registry
+  { inheritor: principal }
+  { inherited-trust-ids: (list 50 uint) }
+)
+
+(define-private (add-to-inheritance-registry (inheritor principal) (trust-id uint))
+  (let ((current-inheritances (default-to { inherited-trust-ids: (list) } 
+                                          (map-get? inheritance-registry { inheritor: inheritor }))))
+    (map-set inheritance-registry
+      { inheritor: inheritor }
+      { inherited-trust-ids: (unwrap-panic (as-max-len? (append (get inherited-trust-ids current-inheritances) trust-id) u50)) }
+    )
+  )
+)
+
+(define-public (set-inheritance (trust-id uint) (secondary-beneficiary principal) (inactivity-blocks uint))
+  (let ((trust-data (unwrap! (get-trust trust-id) ERR-TRUST-NOT-FOUND)))
+    (asserts! (is-eq tx-sender (get beneficiary trust-data)) ERR-NOT-AUTHORIZED)
+    (asserts! (> inactivity-blocks u0) ERR-INVALID-INACTIVITY-PERIOD)
+    (asserts! (is-none (map-get? trust-inheritance { trust-id: trust-id })) ERR-INHERITANCE-EXISTS)
+    
+    (map-set trust-inheritance
+      { trust-id: trust-id }
+      {
+        secondary-beneficiary: secondary-beneficiary,
+        inactivity-period: inactivity-blocks,
+        last-interaction: stacks-block-height,
+        inheritance-claimed: false
+      }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (claim-inheritance (trust-id uint))
+  (let (
+    (inheritance-data (unwrap! (map-get? trust-inheritance { trust-id: trust-id }) ERR-TRUST-NOT-FOUND))
+    (current-time stacks-block-height)
+    (inactivity-threshold (+ (get last-interaction inheritance-data) (get inactivity-period inheritance-data)))
+  )
+    (asserts! (is-eq tx-sender (get secondary-beneficiary inheritance-data)) ERR-NOT-AUTHORIZED)
+    (asserts! (>= current-time inactivity-threshold) ERR-INACTIVITY-PERIOD-NOT-MET)
+    (asserts! (not (get inheritance-claimed inheritance-data)) ERR-INHERITANCE-ALREADY-CLAIMED)
+    
+    (try! (withdraw-trust trust-id))
+    
+    (map-set trust-inheritance
+      { trust-id: trust-id }
+      (merge inheritance-data { inheritance-claimed: true })
+    )
+    
+    (add-to-inheritance-registry tx-sender trust-id)
+    (ok true)
+  )
+)
+
+(define-public (update-interaction (trust-id uint))
+  (let ((inheritance-data (unwrap! (map-get? trust-inheritance { trust-id: trust-id }) ERR-TRUST-NOT-FOUND)))
+    (let ((trust-data (unwrap! (get-trust trust-id) ERR-TRUST-NOT-FOUND)))
+      (asserts! (is-eq tx-sender (get beneficiary trust-data)) ERR-NOT-AUTHORIZED)
+      
+      (map-set trust-inheritance
+        { trust-id: trust-id }
+        (merge inheritance-data { last-interaction: stacks-block-height })
+      )
+      
+      (ok true)
+    )
+  )
+)
+
+(define-read-only (get-inheritance-info (trust-id uint))
+  (map-get? trust-inheritance { trust-id: trust-id })
+)
+
+(define-read-only (get-inherited-trusts (inheritor principal))
+  (map-get? inheritance-registry { inheritor: inheritor })
+)
+
+(define-read-only (is-inheritance-claimable (trust-id uint))
+  (let (
+    (inheritance-data (unwrap! (map-get? trust-inheritance { trust-id: trust-id }) ERR-TRUST-NOT-FOUND))
+    (current-time stacks-block-height)
+    (inactivity-threshold (+ (get last-interaction inheritance-data) (get inactivity-period inheritance-data)))
+  )
+    (ok (and (>= current-time inactivity-threshold) (not (get inheritance-claimed inheritance-data))))
+  )
 )
