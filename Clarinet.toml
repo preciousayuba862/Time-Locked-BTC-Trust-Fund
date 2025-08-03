@@ -9,6 +9,10 @@ requirements = []
 path = 'contracts/Time-Locked-BTC-Trust-Fund.clar'
 clarity_version = 3
 epoch = 3.1
+[contracts.milestone-trust]
+path = 'contracts/milestone-trust.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
